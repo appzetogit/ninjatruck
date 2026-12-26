@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
 import { ApiError } from '../../../../utils/ApiError.js';
-import { uploadDataUrl } from '../../../../utils/fileUpload.js';
+import { uploadDataUrl, uploadRawFile } from '../../../../utils/fileUpload.js';
 import { env } from '../../../../config/env.js';
 import { createDefaultAdminState } from '../data/defaultAdminState.js';
 import { Admin } from '../models/Admin.js';
@@ -5369,6 +5369,39 @@ export const permanentlyDeleteDeletedDriver = async (id) => {
   return true;
 };
 
+const INLINE_FILE_PATTERN = /^data:[^;,]+;base64,/;
+
+/**
+ * Saves every base64 file inside `value` (document photos, profile picture,
+ * custom-field files) to /uploads and puts its URL in its place.
+ *
+ * The admin panel sends photos inline. Kept inline, a few phone photos made
+ * the driver record bigger than MongoDB's 16 MB limit and the save failed
+ * with 'The value of "offset" is out of range'. The same data URL often sits
+ * in both previewUrl and secureUrl, so each one is uploaded once.
+ */
+const storeInlineDriverFiles = async (value, folder, cache = new Map()) => {
+  if (typeof value === 'string') {
+    if (!INLINE_FILE_PATTERN.test(value)) return value;
+    if (!cache.has(value)) {
+      const isImage = value.startsWith('data:image/');
+      const upload = isImage ? uploadDataUrl : uploadRawFile;
+      cache.set(value, upload({ dataUrl: value, folder, publicIdPrefix: 'driver-document' }));
+    }
+    return (await cache.get(value)).secureUrl;
+  }
+  if (Array.isArray(value)) {
+    return Promise.all(value.map((item) => storeInlineDriverFiles(item, folder, cache)));
+  }
+  if (value && typeof value === 'object' && !(value instanceof Date) && !(value instanceof mongoose.Types.ObjectId)) {
+    const entries = await Promise.all(
+      Object.entries(value).map(async ([key, item]) => [key, await storeInlineDriverFiles(item, folder, cache)]),
+    );
+    return Object.fromEntries(entries);
+  }
+  return value;
+};
+
 export const createDriver = async (payload = {}, currentAdmin = null) => {
   const name = String(payload.name || '').trim();
   const phone = String(payload.phone || payload.mobile || '').replace(/\D/g, '');
@@ -5430,7 +5463,12 @@ export const createDriver = async (payload = {}, currentAdmin = null) => {
     vehicleRecord,
   );
   const vehicleIconType = vehicleType;
-  const profilePicture = String(payload.profile_picture || payload.profilePicture || '').trim();
+  const fileCache = new Map();
+  const profilePicture = await storeInlineDriverFiles(
+    String(payload.profile_picture || payload.profilePicture || '').trim(),
+    'driver-profile',
+    fileCache,
+  );
   const status = String(
     payload.status || (payload.approve === false ? 'pending' : 'approved'),
   )
@@ -5444,14 +5482,20 @@ export const createDriver = async (payload = {}, currentAdmin = null) => {
     payload.serviceCategories ?? payload.service_categories,
     registerFor,
   );
-  const onboardingPayload =
+  const onboardingPayload = await storeInlineDriverFiles(
     payload.onboarding && typeof payload.onboarding === 'object' && !Array.isArray(payload.onboarding)
       ? payload.onboarding
-      : {};
-  const documents =
+      : {},
+    'driver-documents',
+    fileCache,
+  );
+  const documents = await storeInlineDriverFiles(
     payload.documents && typeof payload.documents === 'object' && !Array.isArray(payload.documents)
       ? payload.documents
-      : {};
+      : {},
+    'driver-documents',
+    fileCache,
+  );
 
   const driver = await Driver.create({
     name,
@@ -5627,7 +5671,7 @@ export const updateDriver = async (id, payload, currentAdmin = null) => {
   }
 
   if (payload.documents !== undefined) {
-    update.documents = payload.documents;
+    update.documents = await storeInlineDriverFiles(payload.documents, 'driver-documents');
   }
 
   // Admin verification of the driver's OWN payment UPI/QR (the one shown to
@@ -5663,7 +5707,7 @@ export const updateDriver = async (id, payload, currentAdmin = null) => {
   }
 
   if (payload.onboarding !== undefined) {
-    update.onboarding = payload.onboarding;
+    update.onboarding = await storeInlineDriverFiles(payload.onboarding, 'driver-documents');
   }
 
   const driver = await Driver.findByIdAndUpdate(id, update, { returnDocument: 'after' });
