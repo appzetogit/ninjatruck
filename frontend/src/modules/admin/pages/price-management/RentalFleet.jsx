@@ -5,7 +5,9 @@ import { adminService } from '../../services/adminService';
 
 /** Rental vehicles: name, photo, on/off, and prices with and without driver. */
 const unwrap = (res) => res?.data?.data ?? res?.data ?? res ?? {};
-const HOURS = [1, 6, 12];
+const DRIVER_HOURS = [1, 6, 12];
+const SELF_HOURS = [24, 168, 720];
+const DURATION = { 1: '1 hour', 6: '6 hours', 12: '12 hours', 24: 'Daily', 168: 'Weekly', 720: 'Monthly' };
 const COLUMNS = [
   ['price', 'Price ₹'],
   ['includedKm', 'Km included'],
@@ -16,8 +18,8 @@ const input = 'w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-
 const primary = 'inline-flex items-center gap-2 rounded-lg bg-[#111111] px-4 py-2 text-sm font-bold text-[#F9C105] disabled:opacity-50';
 const ghost = 'rounded-lg border border-gray-200 bg-white px-4 py-2 text-sm font-bold text-gray-700';
 
-const rowsFrom = (list = []) =>
-  HOURS.map((hours) => {
+const rowsFrom = (list = [], durations) =>
+  durations.map((hours) => {
     const found = list.find((p) => Number(p.durationHours) === hours) || {};
     return {
       durationHours: hours,
@@ -39,18 +41,18 @@ const PriceTable = ({ rows, onChange }) => (
   <div className="overflow-x-auto">
     <table className="w-full min-w-[520px] text-left text-sm">
       <thead className="text-xs text-gray-500">
-        <tr><th className="py-1 pr-2">Hours</th>{COLUMNS.map(([k, l]) => <th key={k} className="py-1 pr-2">{l}</th>)}</tr>
+        <tr><th className="py-1 pr-2">Duration</th>{COLUMNS.map(([k, l]) => <th key={k} className="py-1 pr-2">{l}</th>)}</tr>
       </thead>
       <tbody>
         {rows.map((row, i) => (
           <tr key={row.durationHours}>
-            <td className="py-1 pr-2 font-bold text-gray-800">{row.durationHours}</td>
+            <td className="py-1 pr-2 font-bold text-gray-800">{DURATION[row.durationHours]}</td>
             {COLUMNS.map(([key, label]) => (
               <td key={key} className="py-1 pr-2">
                 <input
                   type="number"
                   min="0"
-                  aria-label={`${row.durationHours} hours ${label}`}
+                  aria-label={`${DURATION[row.durationHours]} ${label}`}
                   className={input}
                   value={row[key]}
                   onChange={(e) => onChange(rows.map((r, j) => (j === i ? { ...r, [key]: e.target.value } : r)))}
@@ -70,9 +72,9 @@ const VehicleForm = ({ vehicle, onClose, onSaved }) => {
     short_description: vehicle?.short_description || '',
     vehicleCategory: vehicle?.vehicleCategory || 'Truck',
     active: vehicle ? vehicle.active : true,
-    pricing: rowsFrom(vehicle?.pricing),
+    pricing: rowsFrom(vehicle?.pricing, DRIVER_HOURS),
     selfDriveEnabled: Boolean(vehicle?.selfDriveEnabled),
-    selfDrivePricing: rowsFrom(vehicle?.selfDrivePricing),
+    selfDrivePricing: rowsFrom(vehicle?.selfDrivePricing, SELF_HOURS),
     photo: '',
   });
   const [saving, setSaving] = useState(false);
@@ -144,7 +146,7 @@ const VehicleForm = ({ vehicle, onClose, onSaved }) => {
   );
 };
 
-const summary = (list = []) => list.map((p) => `${p.durationHours}h ₹${p.price}`).join(' · ') || 'No prices';
+const summary = (list = []) => list.map((p) => `${DURATION[p.durationHours] || p.label} ₹${p.price}`).join(' · ') || 'No prices';
 
 const RentalFleet = () => {
   const [vehicles, setVehicles] = useState([]);

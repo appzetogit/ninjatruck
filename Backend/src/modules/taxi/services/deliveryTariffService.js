@@ -72,6 +72,25 @@ export const vehicleDeliveryTariff = (vehicle = {}) => {
 };
 
 /**
+ * The vehicle's outstation rate, for a normal or a hill route. Tolls and
+ * parking are not in it. Not enabled when the vehicle has no such rate.
+ */
+export const outstationDeliveryTariff = (vehicle, { hills = false } = {}) => {
+  const rate = vehicle?.delivery_outstation_pricing?.[hills ? 'hills' : 'normal'] || {};
+  const basePrice = nonNegative(rate.base_price);
+  const pricePerKm = nonNegative(rate.distance_price);
+
+  return {
+    ...vehicleDeliveryTariff(vehicle),
+    source: hills ? 'outstation_hills' : 'outstation_normal',
+    enabled: basePrice > 0 || pricePerKm > 0,
+    basePrice,
+    baseDistanceKm: 0,
+    pricePerKm,
+  };
+};
+
+/**
  * The tariff for [vehicle] in [zone], or the vehicle's own when the zone has
  * none. [vehicle] is a lean Vehicle carrying `delivery_distance_pricing` and
  * `service_tax`; [zone] may be null for a trip outside every polygon.

@@ -1,6 +1,7 @@
 import React, { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
+import toast from 'react-hot-toast';
 import {
   AlertCircle,
   ArrowLeft,
@@ -22,8 +23,15 @@ import { GoogleMap } from '@react-google-maps/api';
 import { HAS_VALID_GOOGLE_MAPS_KEY, useAppGoogleMapsLoader } from '../../../admin/utils/googleMaps';
 import { userAuthService } from '../../services/authService';
 import api from '../../../../shared/api/axiosInstance';
-import { computeDrivingRoute, sumComputedRouteLegs } from '../../../../shared/utils/googleRoutes';
 import { useUserTheme } from '../../../../shared/context/UserThemeContext';
+import {
+  deliveryQuoteRequest,
+  fareFromQuote,
+  hasOutstationRate,
+  isOutstationDelivery,
+  isPoint,
+} from './deliveryQuote';
+import VehicleChoice from './VehicleChoice';
 
 const Motion = motion;
 const PHONE_REGEX = /^[6-9]\d{9}$/;
@@ -220,57 +228,6 @@ const getNearbyPopularLocations = (anchorCoords, excludedLocations = [], limit =
     .map((item) => item.name);
 };
 
-const normalizeDeliveryPricing = (vehicle = {}) => {
-  const basePrice = Number(vehicle?.delivery_distance_pricing?.base_price ?? 0);
-  const baseDistance = Number(
-    vehicle?.delivery_distance_pricing?.base_distance
-      ?? vehicle?.delivery_distance_pricing?.free_distance
-      ?? 0,
-  );
-  const distancePrice = Number(vehicle?.delivery_distance_pricing?.distance_price ?? 0);
-  const serviceTaxPercentage = Number(vehicle?.service_tax ?? 0);
-
-  return {
-    enabled: Boolean(
-      vehicle?.delivery_distance_pricing?.enabled ||
-      basePrice > 0 ||
-      distancePrice > 0
-    ),
-    basePrice,
-    baseDistance,
-    distancePrice,
-    serviceTaxPercentage,
-  };
-};
-
-const roundCurrency = (value) => Math.round((Number(value || 0) + Number.EPSILON) * 100) / 100;
-
-const calculateVehicleFare = (vehicle, distanceKm) => {
-  const pricing = normalizeDeliveryPricing(vehicle);
-  if (!pricing.enabled) {
-    return null;
-  }
-
-  const normalizedDistanceKm = Math.max(Number(distanceKm || 0), 0);
-  const extraDistanceKm = Math.max(normalizedDistanceKm - pricing.baseDistance, 0);
-  const distanceCharge = extraDistanceKm * pricing.distancePrice;
-  const subtotal = pricing.basePrice + distanceCharge;
-  const serviceTaxAmount = (subtotal * pricing.serviceTaxPercentage) / 100;
-  const total = subtotal + serviceTaxAmount;
-
-  return {
-    total: Math.max(0, roundCurrency(total)),
-    subtotal: roundCurrency(subtotal),
-    basePrice: pricing.basePrice,
-    baseDistance: pricing.baseDistance,
-    distancePrice: pricing.distancePrice,
-    extraDistanceKm: roundCurrency(extraDistanceKm),
-    distanceCharge: roundCurrency(distanceCharge),
-    serviceTaxPercentage: roundCurrency(pricing.serviceTaxPercentage),
-    serviceTaxAmount: roundCurrency(serviceTaxAmount),
-  };
-};
-
 const formatCoordLabel = (coords) => {
   const position = coordPairToLatLng(coords);
   return `${position.lat.toFixed(5)}, ${position.lng.toFixed(5)}`;
@@ -279,12 +236,6 @@ const formatCoordLabel = (coords) => {
 const formatLatLngLabel = (position) => `${position.lat.toFixed(5)}, ${position.lng.toFixed(5)}`;
 const getLatLngCacheKey = (position, precision = 5) =>
   `${Number(position?.lat || 0).toFixed(precision)},${Number(position?.lng || 0).toFixed(precision)}`;
-const getCoordPairCacheKey = (coords, precision = 5) =>
-  Array.isArray(coords) && coords.length >= 2
-    ? `${Number(coords[1] || 0).toFixed(precision)},${Number(coords[0] || 0).toFixed(precision)}`
-    : '';
-const getParcelRouteCacheKey = (pickupCoords, dropCoords) =>
-  `${getCoordPairCacheKey(pickupCoords)}|${getCoordPairCacheKey(dropCoords)}`;
 const COORDINATE_LABEL_REGEX = /^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/;
 const isCoordinateLabel = (value = '') => COORDINATE_LABEL_REGEX.test(String(value || '').trim());
 const getVehicleId = (vehicle) => String(vehicle?._id || vehicle?.id || '').trim();
@@ -1003,6 +954,7 @@ const SenderReceiverDetails = () => {
     () => ({ ...storedParcelDraft, ...(location.state || {}) }),
     [location.state, storedParcelDraft],
   );
+  const isOutstation = isOutstationDelivery(parcelState);
   const storedUser = useMemo(() => readStoredUserInfo(), []);
   const [senderName, setSenderName] = useState(() => parcelState.senderName || storedUser?.name || '');
   const [senderMobile, setSenderMobile] = useState(() => parcelState.senderMobile || storedUser?.phone || '');
@@ -1039,7 +991,10 @@ const SenderReceiverDetails = () => {
   const [zones, setZones] = useState([]);
   const [zonePaths, setZonePaths] = useState([]);
   const [serviceStores, setServiceStores] = useState([]);
-  const [routeEstimate, setRouteEstimate] = useState({ distanceKm: 0, durationMinutes: 0, source: 'air' });
+  const [chosenVehicleId, setChosenVehicleId] = useState(() => String(parcelState.chosenVehicleId || ''));
+  // Prices per vehicle, for the trip named by `trip` only.
+  const [quotes, setQuotes] = useState({ trip: null, byVehicle: {} });
+  const [quoteAttempt, setQuoteAttempt] = useState(0);
   const autoPickupRequestedRef = useRef(false);
   const livePickupHydratedRef = useRef(false);
   const dropInputRef = useRef(null);
@@ -1050,7 +1005,6 @@ const SenderReceiverDetails = () => {
   const autocompleteSessionTokenRef = useRef(null);
   const addressLookupCacheRef = useRef(new Map());
   const placeIdLookupCacheRef = useRef(new Map());
-  const routeEstimateCacheRef = useRef(new Map());
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1064,8 +1018,9 @@ const SenderReceiverDetails = () => {
       drop,
       pickupCoords,
       dropCoords,
+      chosenVehicleId,
     }));
-  }, [drop, dropCoords, parcelState, pickup, pickupCoords, receiverMobile, receiverName, senderMobile, senderName]);
+  }, [chosenVehicleId, drop, dropCoords, parcelState, pickup, pickupCoords, receiverMobile, receiverName, senderMobile, senderName]);
 
   useEffect(() => {
     let active = true;
@@ -1150,22 +1105,22 @@ const SenderReceiverDetails = () => {
     const selectedIdSet = new Set([...selectedVehicleIds, selectedVehicleId].filter(Boolean));
     const deliveryCategory = String(parcelState.deliveryCategory || parcelState.category || '').trim().toLowerCase();
 
-    if (!selectedIdSet.size && !deliveryCategory) {
-      setRecoveredSelectedVehicles([]);
-      return undefined;
-    }
-
     let active = true;
 
     const recoverSelectedVehicles = async () => {
       try {
         const response = await api.get('/users/vehicle-types');
         const items = response?.data?.results || response?.results || response?.data?.data?.results || [];
-        const deliveryVehicles = Array.isArray(items) ? items.filter(isDeliveryVehicle) : [];
+        const deliveryVehicles = (Array.isArray(items) ? items.filter(isDeliveryVehicle) : [])
+          .filter((vehicle) => !isOutstation || hasOutstationRate(vehicle));
 
         let matchedVehicles = deliveryVehicles.filter((vehicle) => selectedIdSet.has(getVehicleId(vehicle)));
         if (matchedVehicles.length === 0 && deliveryCategory) {
           matchedVehicles = deliveryVehicles.filter((vehicle) => matchesDeliveryCategory(vehicle, deliveryCategory));
+        }
+        // Opened without picking a category first: offer everything but house moves.
+        if (!selectedIdSet.size && !deliveryCategory) {
+          matchedVehicles = deliveryVehicles.filter((vehicle) => !matchesDeliveryCategory(vehicle, 'movers'));
         }
 
         if (!active) return;
@@ -1181,7 +1136,7 @@ const SenderReceiverDetails = () => {
     return () => {
       active = false;
     };
-  }, [parcelState.category, parcelState.deliveryCategory, parcelState.selectedVehicle, parcelState.selectedVehicleId, parcelState.selectedVehicleIds, parcelState.selectedVehicles]);
+  }, [isOutstation, parcelState.category, parcelState.deliveryCategory, parcelState.selectedVehicle, parcelState.selectedVehicleId, parcelState.selectedVehicleIds, parcelState.selectedVehicles]);
 
   const query = useMemo(() => (activeInput === 'pickup' ? pickup : drop), [activeInput, drop, pickup]);
 
@@ -1240,91 +1195,71 @@ const SenderReceiverDetails = () => {
     }
     return [];
   }, [recoveredSelectedVehicles]);
-  const primarySelectedVehicle = useMemo(() => {
-    return selectedVehicles[0] || null;
-  }, [selectedVehicles]);
-  const estimatedDistanceKm = useMemo(
-    () => calculateDistanceKm(pickupCoords, dropCoords),
-    [dropCoords, pickupCoords],
-  );
-  const effectiveDistanceKm = Number(routeEstimate?.distanceKm || 0) > 0
-    ? Number(routeEstimate.distanceKm)
-    : estimatedDistanceKm;
+  // With a single vehicle there is nothing to choose.
+  const chosenVehicle = selectedVehicles.find((vehicle) => getVehicleId(vehicle) === chosenVehicleId)
+    || (selectedVehicles.length === 1 ? selectedVehicles[0] : null);
+  const hasDrop = Boolean(drop.trim());
+  const quoteCategory = parcelState.parcelType || 'Parcel';
+  const quoteTrip = useMemo(() => {
+    if (!hasDrop || !isPoint(pickupCoords) || !isPoint(dropCoords) || !selectedVehicles.length) return null;
+    return {
+      pickup: pickupCoords,
+      drop: dropCoords,
+      isOutstation,
+      category: quoteCategory,
+      vehicleIds: selectedVehicles.map(getVehicleId),
+      attempt: quoteAttempt,
+    };
+  }, [dropCoords, hasDrop, isOutstation, pickupCoords, quoteAttempt, quoteCategory, selectedVehicles]);
+  // Prices for an earlier drop are never shown for this one.
+  const vehicleQuotes = quoteTrip && quotes.trip === quoteTrip ? quotes.byVehicle : {};
 
   useEffect(() => {
+    if (!quoteTrip) return undefined;
+
     let active = true;
-    const routeCacheKey = getParcelRouteCacheKey(pickupCoords, dropCoords);
-
-    if (!Array.isArray(pickupCoords) || pickupCoords.length !== 2 || !Array.isArray(dropCoords) || dropCoords.length !== 2) {
-      setRouteEstimate({ distanceKm: 0, durationMinutes: 0, source: 'air' });
-      return undefined;
-    }
-
-    if (!isGoogleMapsLoaded || !window.google?.maps?.importLibrary) {
-      setRouteEstimate({ distanceKm: estimatedDistanceKm, durationMinutes: 0, source: 'air' });
-      return undefined;
-    }
-
-    const cachedRouteEstimate = routeEstimateCacheRef.current.get(routeCacheKey);
-    if (cachedRouteEstimate) {
-      setRouteEstimate(cachedRouteEstimate);
-      return undefined;
-    }
-
-    void (async () => {
-      const result = await computeDrivingRoute({
-        origin: coordPairToLatLng(pickupCoords),
-        destination: coordPairToLatLng(dropCoords),
-      });
-
-      if (!active) {
-        return;
+    const { vehicleIds, ...trip } = quoteTrip;
+    const quoteVehicle = async (vehicleTypeId) => {
+      let answer;
+      try {
+        const response = await api.post('/deliveries/quote', deliveryQuoteRequest({ ...trip, vehicleTypeId }));
+        const fare = fareFromQuote(response?.data);
+        answer = { fare, error: fare ? '' : 'This vehicle has no price for this trip yet.' };
+      } catch (error) {
+        answer = {
+          fare: null,
+          error: error?.status === 401
+            ? 'Please log in to see the prices.'
+            : error?.message || 'Could not get the price. Please try again.',
+        };
       }
-
-      if (result.status !== 'OK' || !result.legs.length) {
-        const fallbackEstimate = { distanceKm: estimatedDistanceKm, durationMinutes: 0, source: 'air' };
-        routeEstimateCacheRef.current.set(routeCacheKey, fallbackEstimate);
-        setRouteEstimate(fallbackEstimate);
-        return;
-      }
-
-      const totals = sumComputedRouteLegs(result.legs);
-      const nextRouteEstimate = {
-        distanceKm: roundCurrency(totals.distanceMeters / 1000),
-        durationMinutes: Math.max(0, Math.ceil(totals.durationSeconds / 60)),
-        source: 'road',
-      };
-      routeEstimateCacheRef.current.set(routeCacheKey, nextRouteEstimate);
-      setRouteEstimate(nextRouteEstimate);
-    })();
+      if (!active) return;
+      setQuotes((current) => ({
+        trip: quoteTrip,
+        byVehicle: { ...(current.trip === quoteTrip ? current.byVehicle : {}), [vehicleTypeId]: answer },
+      }));
+    };
+    // The typed address is looked up as the customer types, so wait for it to settle.
+    const timer = setTimeout(() => vehicleIds.forEach(quoteVehicle), 400);
 
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [dropCoords, estimatedDistanceKm, isGoogleMapsLoaded, pickupCoords]);
+  }, [quoteTrip]);
 
-  const estimatedFare = useMemo(() => {
-    if (!drop.trim()) {
-      return null;
+  const chosenQuote = chosenVehicle ? vehicleQuotes[getVehicleId(chosenVehicle)] : null;
+  const estimatedFare = chosenQuote?.fare || null;
+
+  const fareBasisLabel = (() => {
+    if (!hasDrop) return 'Enter drop location to view live fare';
+    if (!selectedVehicles.length) return 'No vehicle is available for this delivery.';
+    if (!chosenVehicle) return 'Choose a vehicle above';
+    if (estimatedFare) {
+      return `${chosenVehicle.name} • ${estimatedFare.isRoadDistance ? 'road' : 'approx'} travel of ${estimatedFare.distanceKm.toFixed(1)} km`;
     }
-
-    const primaryFare = calculateVehicleFare(primarySelectedVehicle, effectiveDistanceKm);
-    if (!Number.isFinite(primaryFare?.total)) {
-      return null;
-    }
-
-    return {
-      min: primaryFare.total,
-      max: primaryFare.total,
-      approx: Math.round(primaryFare.total),
-      dynamic: true,
-      minBaseDistance: Number(primaryFare.baseDistance || 0),
-      maxBaseDistance: Number(primaryFare.baseDistance || 0),
-      subtotal: Number(primaryFare.subtotal || 0),
-      serviceTaxPercentage: Number(primaryFare.serviceTaxPercentage || 0),
-      serviceTaxAmount: Number(primaryFare.serviceTaxAmount || 0),
-    };
-  }, [drop, effectiveDistanceKm, primarySelectedVehicle]);
+    return chosenQuote?.error || 'Getting the price...';
+  })();
 
   const validate = () => {
     const nextErrors = {};
@@ -1716,9 +1651,22 @@ const SenderReceiverDetails = () => {
     }
 
     setIsContactSheetOpen(false);
+
+    // Book only at a price the customer has seen.
+    if (!estimatedFare) {
+      toast(chosenVehicle || !selectedVehicles.length ? fareBasisLabel : 'Please choose a vehicle first.');
+      return;
+    }
+
     navigate(`${routePrefix}/parcel/searching`, {
       state: {
         ...parcelState,
+        // Only the chosen vehicle: every type sent here has its drivers alerted,
+        // while the fare is charged for the first one alone.
+        selectedVehicle: null,
+        selectedVehicles: [],
+        selectedVehicleId: getVehicleId(chosenVehicle),
+        selectedVehicleIds: [getVehicleId(chosenVehicle)],
         pickup,
         drop,
         pickupCoords: resolvedPickupCoords,
@@ -1728,9 +1676,9 @@ const SenderReceiverDetails = () => {
         receiverName,
         receiverMobile,
         paymentMethod: 'Cash',
-        fare: estimatedFare?.approx ?? estimatedFare?.min ?? null,
+        fare: estimatedFare.approx,
         estimatedFare,
-        estimatedDistanceKm,
+        estimatedDistanceKm: estimatedFare.distanceKm,
         deliveryScope: parcelState.deliveryScope || 'city',
         isOutstation: Boolean(parcelState.isOutstation || parcelState.deliveryScope === 'outstation'),
         parcel: {
@@ -2025,6 +1973,19 @@ const SenderReceiverDetails = () => {
           ) : null}
         </div>
 
+        {selectedVehicles.length > 1 ? (
+          <VehicleChoice
+            vehicles={selectedVehicles}
+            quotes={vehicleQuotes}
+            hasTrip={Boolean(quoteTrip)}
+            chosenId={chosenVehicleId}
+            onChoose={setChosenVehicleId}
+            onRetry={() => setQuoteAttempt((attempt) => attempt + 1)}
+            getId={getVehicleId}
+            isDark={isDark}
+          />
+        ) : null}
+
         <motion.section 
           initial={{ opacity: 0 }} 
           animate={{ opacity: 1 }} 
@@ -2044,18 +2005,13 @@ const SenderReceiverDetails = () => {
                 {estimatedFare ? `Rs ${estimatedFare.approx ?? estimatedFare.min}` : '--'}
               </p>
               <p className={`mt-1 text-[11px] font-bold ${isDark ? 'text-slate-450' : 'text-slate-600'}`}>
-                {estimatedFare
-                  ? `Based on ${routeEstimate.source === 'road' ? 'road' : 'approx'} travel of ${effectiveDistanceKm.toFixed(1)} km`
-                  : 'Enter drop location to view live fare'}
+                {fareBasisLabel}
               </p>
+              {estimatedFare?.tollParkingExtra ? (
+                <p className={`mt-1 text-[11px] font-black ${isDark ? 'text-white' : 'text-slate-900'}`}>Toll and parking extra</p>
+              ) : null}
               {estimatedFare ? (
                 <>
-                  <p className={`mt-1 text-[10px] font-semibold ${isDark ? 'text-slate-500' : 'text-slate-500'}`}>
-                    Base fare covers {estimatedFare.minBaseDistance === estimatedFare.maxBaseDistance
-                      ? `${estimatedFare.maxBaseDistance.toFixed(1)} km`
-                      : `${estimatedFare.minBaseDistance.toFixed(1)}-${estimatedFare.maxBaseDistance.toFixed(1)} km`}
-                    {' '}before extra charges.
-                  </p>
                   <p className={`mt-1 text-[10px] font-semibold ${isDark ? 'text-slate-500' : 'text-slate-500'}`}>
                     Subtotal Rs {Number(estimatedFare.subtotal || 0).toFixed(2)} + service tax {Number(estimatedFare.serviceTaxPercentage || 0).toFixed(2)}% (Rs {Number(estimatedFare.serviceTaxAmount || 0).toFixed(2)})
                   </p>
@@ -2080,7 +2036,7 @@ const SenderReceiverDetails = () => {
           >
             <div className="absolute inset-0 bg-gradient-to-r from-slate-800 to-slate-950 opacity-0 group-hover:opacity-100 transition-opacity" />
             <span className="relative z-10">
-               {drop ? 'Confirm Receiver Details' : 'Select Drop Location'}
+               {!drop ? 'Select Drop Location' : chosenVehicle || !selectedVehicles.length ? 'Confirm Receiver Details' : 'Choose a Vehicle'}
             </span>
             <ChevronRight size={20} className="relative z-10 group-hover:translate-x-1 transition-transform" />
           </motion.button>

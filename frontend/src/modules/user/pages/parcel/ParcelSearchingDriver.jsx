@@ -437,12 +437,13 @@ const ParcelSearchingDriver = () => {
     const serviceTaxLabel = serviceTaxPercentage > 0
       ? ` Includes ${serviceTaxPercentage.toFixed(2)}% service tax.`
       : '';
+    const tollLabel = routeState.estimatedFare?.tollParkingExtra ? ' Toll and parking extra.' : '';
     if (Number.isFinite(distanceKm) && distanceKm > 0) {
-      return `Estimated for about ${distanceKm.toFixed(1)} km.${serviceTaxLabel}`;
+      return `Estimated for about ${distanceKm.toFixed(1)} km.${serviceTaxLabel}${tollLabel}`;
     }
 
-    return `Based on the current parcel route.${serviceTaxLabel}`;
-  }, [routeState.estimatedDistanceKm, routeState.estimatedFare?.serviceTaxPercentage]);
+    return `Based on the current parcel route.${serviceTaxLabel}${tollLabel}`;
+  }, [routeState.estimatedDistanceKm, routeState.estimatedFare?.serviceTaxPercentage, routeState.estimatedFare?.tollParkingExtra]);
 
   useEffect(() => {
     driverRef.current = driver;

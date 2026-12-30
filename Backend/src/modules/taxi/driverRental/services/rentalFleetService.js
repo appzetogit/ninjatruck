@@ -4,8 +4,8 @@ import { uploadDataUrl } from '../../../../utils/fileUpload.js';
 import { RentalVehicleType } from '../../admin/models/RentalVehicleType.js';
 
 /** Rental vehicles with one price list per rental type. */
-const HOURS = [1, 6, 12];
-const LABELS = { 1: 'Hourly', 6: '6 Hours', 12: '12 Hours' };
+const HOURS = { driver: [1, 6, 12], self: [24, 168, 720] };
+const LABELS = { 1: 'Hourly', 6: '6 Hours', 12: '12 Hours', 24: 'Daily', 168: 'Weekly', 720: 'Monthly' };
 const CATEGORIES = ['Bike', 'Auto', 'Truck'];
 
 const serialize = (v) => ({
@@ -21,13 +21,15 @@ const serialize = (v) => ({
 });
 
 export const listFleet = async () =>
-  (await RentalVehicleType.find().sort({ createdAt: 1 }).lean()).map(serialize);
+  (await RentalVehicleType.find().sort({ createdAt: 1 }).lean())
+    .sort((a, b) => (a.sort_order ?? Number.MAX_SAFE_INTEGER) - (b.sort_order ?? Number.MAX_SAFE_INTEGER))
+    .map(serialize);
 
 // Accepts [{ durationHours, price, includedKm, extraHourPrice, extraKmPrice }];
 // a duration with no price is left out, so it is not offered.
 const priceList = (rows, prefix) => {
   const list = [];
-  for (const hours of HOURS) {
+  for (const hours of HOURS[prefix]) {
     const row = (Array.isArray(rows) ? rows : []).find((r) => Number(r?.durationHours) === hours);
     if (!row || row.price === '' || row.price === null || row.price === undefined) continue;
     const numbers = {};

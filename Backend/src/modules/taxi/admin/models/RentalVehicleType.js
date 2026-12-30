@@ -203,6 +203,11 @@ const rentalVehicleTypeSchema = new mongoose.Schema(
       type: [rentalVehiclePricingSchema],
       default: [],
     },
+    // Position in vehicle lists, lowest first. Without one, listed last.
+    sort_order: {
+      type: Number,
+      default: null,
+    },
     advancePayment: {
       type: rentalVehicleAdvancePaymentSchema,
       default: () => ({

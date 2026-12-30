@@ -5380,22 +5380,22 @@ const INLINE_FILE_PATTERN = /^data:[^;,]+;base64,/;
  * with 'The value of "offset" is out of range'. The same data URL often sits
  * in both previewUrl and secureUrl, so each one is uploaded once.
  */
-const storeInlineDriverFiles = async (value, folder, cache = new Map()) => {
+const storeInlineDriverFiles = async (value, folder, cache = new Map(), publicIdPrefix = 'driver-document') => {
   if (typeof value === 'string') {
     if (!INLINE_FILE_PATTERN.test(value)) return value;
     if (!cache.has(value)) {
       const isImage = value.startsWith('data:image/');
       const upload = isImage ? uploadDataUrl : uploadRawFile;
-      cache.set(value, upload({ dataUrl: value, folder, publicIdPrefix: 'driver-document' }));
+      cache.set(value, upload({ dataUrl: value, folder, publicIdPrefix }));
     }
     return (await cache.get(value)).secureUrl;
   }
   if (Array.isArray(value)) {
-    return Promise.all(value.map((item) => storeInlineDriverFiles(item, folder, cache)));
+    return Promise.all(value.map((item) => storeInlineDriverFiles(item, folder, cache, publicIdPrefix)));
   }
   if (value && typeof value === 'object' && !(value instanceof Date) && !(value instanceof mongoose.Types.ObjectId)) {
     const entries = await Promise.all(
-      Object.entries(value).map(async ([key, item]) => [key, await storeInlineDriverFiles(item, folder, cache)]),
+      Object.entries(value).map(async ([key, item]) => [key, await storeInlineDriverFiles(item, folder, cache, publicIdPrefix)]),
     );
     return Object.fromEntries(entries);
   }
@@ -7504,6 +7504,23 @@ export const deleteOngoingRide = async (rideId) => {
   };
 };
 
+/// Vehicles in the order admin set; the rest keep their order after them.
+const byDisplayOrder = (items) =>
+  [...items].sort((a, b) => (a.sort_order ?? Number.MAX_SAFE_INTEGER) - (b.sort_order ?? Number.MAX_SAFE_INTEGER));
+
+const normalizeSortOrder = (value) =>
+  (value === null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value));
+
+/// The admin form sends new photos inline. Saves them to /uploads so the
+/// vehicle, and every list it appears in, carries a short URL instead.
+const storeVehicleImages = async (payload) => {
+  const images = {};
+  for (const key of ['image', 'icon', 'map_icon', 'mapIcon']) {
+    if (payload[key] !== undefined) images[key] = payload[key];
+  }
+  return { ...payload, ...(await storeInlineDriverFiles(images, 'vehicle-types', new Map(), 'vehicle')) };
+};
+
 export const listVehicleTypes = async (queryParams = {}) => {
   const query = {};
   if (queryParams.transport_type) {
@@ -7513,10 +7530,10 @@ export const listVehicleTypes = async (queryParams = {}) => {
       : { $in: [normalizedTransportType, 'both'] };
   }
   const items = await Vehicle.find(query)
-    .select('name short_description description transport_type dispatch_type icon_types category delivery_category delivery_distance_pricing service_tax admin_commission_type_from_driver admin_commission_from_driver admin_commission_type_for_owner admin_commission_for_owner capacity image icon map_icon status active app_modules createdAt updatedAt')
+    .select('sort_order name short_description description transport_type dispatch_type icon_types category delivery_category delivery_distance_pricing service_tax admin_commission_type_from_driver admin_commission_from_driver admin_commission_type_for_owner admin_commission_for_owner capacity image icon map_icon status active app_modules createdAt updatedAt')
     .sort({ createdAt: -1 })
     .lean();
-  const results = items.map((item) => ({
+  const results = byDisplayOrder(items).map((item) => ({
     ...item,
     ...normalizeVehicleCommissionConfig(item),
     category: item.category || '',
@@ -7546,7 +7563,7 @@ export const listVehicleTypes = async (queryParams = {}) => {
 export const listVehicleCatalog = async () => {
   const items = await Vehicle.find().sort({ createdAt: -1 }).lean();
 
-  const results = items.map((item) => ({
+  const results = byDisplayOrder(items).map((item) => ({
     ...item,
     ...normalizeVehicleCommissionConfig(item),
     id: String(item._id),
@@ -7653,7 +7670,7 @@ export const listPublicVehicleCatalog = async () => {
   // listing (listVehicleTypes) still returns them all, so one can be
   // switched back on.
   const items = await Vehicle.find({ active: { $ne: false }, status: { $nin: [0, '0'] } })
-    .select('name short_description description transport_type dispatch_type icon_types category delivery_category delivery_distance_pricing service_tax admin_commission_type_from_driver admin_commission_from_driver admin_commission_type_for_owner admin_commission_for_owner capacity image icon map_icon status active app_modules')
+    .select('sort_order name short_description description transport_type dispatch_type icon_types category delivery_category delivery_distance_pricing service_tax admin_commission_type_from_driver admin_commission_from_driver admin_commission_type_for_owner admin_commission_for_owner capacity image icon map_icon status active app_modules')
     .sort({ createdAt: -1 })
     .lean();
 
@@ -7708,10 +7725,11 @@ export const listPublicVehicleCatalog = async () => {
     return item.transport_type === 'delivery' ? ['delivery'] : ['taxi', 'outstation', 'airport'];
   };
 
-  const results = items.map((item) => ({
+  const results = byDisplayOrder(items).map((item) => ({
     id: String(item._id),
     _id: item._id,
     name: item.name || '',
+    sort_order: item.sort_order ?? null,
     short_description: item.short_description || '',
     description: item.description || '',
     transport_type: item.transport_type || 'taxi',
@@ -7775,7 +7793,7 @@ export const listPublicRentalVehicleCatalog = async () => {
     .sort({ createdAt: -1 })
     .lean();
 
-  return items.map((item) => serializeRentalVehicleType(item));
+  return byDisplayOrder(items).map((item) => serializeRentalVehicleType(item));
 };
 
 export const listVehiclePreferences = async () => {
@@ -7799,7 +7817,8 @@ const normalizeAppModuleIds = (value) => {
   )];
 };
 
-export const createVehicleType = async (payload) => {
+export const createVehicleType = async (input) => {
+  let payload = input;
   if (!payload.name?.trim()) {
     throw new ApiError(400, 'Vehicle name is required');
   }
@@ -7808,6 +7827,7 @@ export const createVehicleType = async (payload) => {
     throw new ApiError(400, 'Transport type is required');
   }
 
+  payload = await storeVehicleImages(payload);
   const mapIcon = payload.map_icon ?? payload.mapIcon ?? payload.icon ?? payload.image ?? '';
   const transportType = normalizeVehicleTransportType(payload.transport_type);
 
@@ -7848,6 +7868,7 @@ export const createVehicleType = async (payload) => {
       ? payload.vehicle_preference.filter(Boolean).map(toObjectId)
       : [],
     app_modules: normalizeAppModuleIds(payload.app_modules),
+    sort_order: normalizeSortOrder(payload.sort_order ?? null),
   });
 
   publicVehicleCatalogCache = { value: null, expiresAt: 0 };
@@ -7855,11 +7876,12 @@ export const createVehicleType = async (payload) => {
   return vehicle.toObject();
 };
 
-export const updateVehicleType = async (id, payload) => {
+export const updateVehicleType = async (id, input) => {
   const vehicle = await Vehicle.findById(id);
   if (!vehicle) {
     throw new ApiError(404, 'Vehicle type not found');
   }
+  const payload = await storeVehicleImages(input);
 
   if (payload.name !== undefined) {
     vehicle.name = String(payload.name).trim();
@@ -7948,6 +7970,10 @@ export const updateVehicleType = async (id, payload) => {
   // an empty list and therefore appeared under every module.
   if (payload.app_modules !== undefined) {
     vehicle.app_modules = normalizeAppModuleIds(payload.app_modules);
+  }
+
+  if (payload.sort_order !== undefined) {
+    vehicle.sort_order = normalizeSortOrder(payload.sort_order);
   }
 
   await vehicle.save();
@@ -10724,7 +10750,7 @@ export const listRentalVehicleTypes = async () => {
   );
 
   const items = await RentalVehicleType.find().sort({ createdAt: -1 }).lean();
-  return items.map((item) => serializeRentalVehicleType(item));
+  return byDisplayOrder(items).map((item) => serializeRentalVehicleType(item));
 };
 
 export const createRentalVehicleType = async (payload = {}) => {

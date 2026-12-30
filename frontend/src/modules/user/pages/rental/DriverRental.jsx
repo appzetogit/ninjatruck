@@ -13,11 +13,18 @@ const TYPES = [
   { id: 'with_driver', label: 'With Driver' },
   { id: 'self_drive', label: 'Without Driver' },
 ];
-const DURATIONS = [
-  { hours: 1, label: '1 Hour' },
-  { hours: 6, label: '6 Hours' },
-  { hours: 12, label: '12 Hours' },
-];
+const DURATIONS = {
+  with_driver: [
+    { hours: 1, label: '1 Hour' },
+    { hours: 6, label: '6 Hours' },
+    { hours: 12, label: '12 Hours' },
+  ],
+  self_drive: [
+    { hours: 24, label: 'Daily' },
+    { hours: 168, label: 'Weekly' },
+    { hours: 720, label: 'Monthly' },
+  ],
+};
 const STATUS = {
   pending: ['Waiting', 'bg-amber-50 text-amber-700 border-amber-200'],
   confirmed: ['Confirmed', 'bg-emerald-50 text-emerald-700 border-emerald-200'],
@@ -70,7 +77,7 @@ const DriverRental = () => {
   const [bookings, setBookings] = useState([]);
   const [loading, setLoading] = useState(true);
   const [type, setType] = useState(location.state?.rentalType === 'self_drive' ? 'self_drive' : 'with_driver');
-  const [hours, setHours] = useState(1);
+  const [hours, setHours] = useState(DURATIONS[type][0].hours);
   const [vehicleId, setVehicleId] = useState('');
   const [address, setAddress] = useState('');
   const [pickupAt, setPickupAt] = useState(defaultPickup);
@@ -196,7 +203,7 @@ const DriverRental = () => {
         {(selfDriveOffered || selfDrive) && (
           <div className="grid grid-cols-2 gap-2">
             {TYPES.map((t) => (
-              <button key={t.id} type="button" aria-pressed={type === t.id} onClick={() => setType(t.id)} className={choice(type === t.id)}>
+              <button key={t.id} type="button" aria-pressed={type === t.id} onClick={() => { setType(t.id); setHours(DURATIONS[t.id][0].hours); }} className={choice(type === t.id)}>
                 {t.label}
               </button>
             ))}
@@ -206,7 +213,7 @@ const DriverRental = () => {
         <section className={`rounded-[20px] border p-4 ${card}`}>
           <p className={heading}>1. How long</p>
           <div className="grid grid-cols-3 gap-2">
-            {DURATIONS.map((d) => (
+            {DURATIONS[type].map((d) => (
               <button key={d.hours} type="button" aria-pressed={hours === d.hours} onClick={() => setHours(d.hours)} className={choice(hours === d.hours)}>
                 {d.label}
               </button>
@@ -242,7 +249,7 @@ const DriverRental = () => {
                     </span>
                     <span className="shrink-0 text-right">
                       <span className={`block text-[17px] font-black ${strong}`}>{rupees(p.price)}</span>
-                      <span className={`block text-[11px] font-bold ${muted}`}>up to {p.includedKm} km</span>
+                      {p.includedKm > 0 && <span className={`block text-[11px] font-bold ${muted}`}>up to {p.includedKm} km</span>}
                     </span>
                   </button>
                 );
@@ -304,7 +311,7 @@ const DriverRental = () => {
                       <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-black ${cls}`}>{label}</span>
                     </div>
                     <p className={`text-[12px] font-semibold ${muted}`}>
-                      {b.reference} · {b.rentalType === 'self_drive' ? 'Without driver' : 'With driver'} · {b.package.durationHours} hr, {b.package.includedKm} km · {rupees(b.package.price)}
+                      {b.reference} · {b.rentalType === 'self_drive' ? 'Without driver' : 'With driver'} · {b.package.durationHours >= 24 ? b.package.label : `${b.package.durationHours} hr`}{b.package.includedKm > 0 && `, ${b.package.includedKm} km`} · {rupees(b.package.price)}
                     </p>
                     <p className={`text-[12px] font-semibold ${muted}`}>{when(b.pickupAt)} · {b.pickupAddress}</p>
                     {['confirmed', 'active'].includes(b.status) && b.driver?.phone && (

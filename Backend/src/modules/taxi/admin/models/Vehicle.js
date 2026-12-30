@@ -130,6 +130,17 @@ const vehicleSchema = new mongoose.Schema(
         default: DELIVERY_DISTANCE_PRICING_DEFAULTS.time_price,
       },
     },
+    // Outstation delivery rates; a vehicle with none is not offered outstation.
+    delivery_outstation_pricing: {
+      normal: {
+        base_price: { type: Number, default: 0, min: 0 },
+        distance_price: { type: Number, default: 0, min: 0 },
+      },
+      hills: {
+        base_price: { type: Number, default: 0, min: 0 },
+        distance_price: { type: Number, default: 0, min: 0 },
+      },
+    },
     service_tax: {
       type: Number,
       default: 0,
@@ -178,6 +189,11 @@ const vehicleSchema = new mongoose.Schema(
     active: {
       type: Boolean,
       default: true,
+    },
+    /// Position in vehicle lists, lowest first. Without one, listed last.
+    sort_order: {
+      type: Number,
+      default: null,
     },
     /// App modules this vehicle is offered under, by module id.
     ///

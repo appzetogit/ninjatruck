@@ -12,18 +12,26 @@ const FLEET = [
   { photo: 'pickup', name: 'Pickup' },
   { photo: 'tata-407', name: 'Tata 407' },
 ];
-const PACKAGES = [
-  { hours: 1, label: 'Per Hour' },
-  { hours: 6, label: '6 Hours' },
-  { hours: 12, label: '12 Hours' },
-];
+const PACKAGES = {
+  pricing: [
+    { hours: 1, label: 'Per Hour' },
+    { hours: 6, label: '6 Hours' },
+    { hours: 12, label: '12 Hours' },
+  ],
+  selfDrivePricing: [
+    { hours: 24, label: 'Daily' },
+    { hours: 168, label: 'Weekly' },
+    { hours: 720, label: 'Monthly' },
+  ],
+};
 const rupees = (n) => `₹${Number(n).toLocaleString('en-IN')}`;
 const packageOf = (vehicle, hours, key) =>
   (vehicle[key] || []).find((p) => Number(p.durationHours) === hours && p.active !== false);
 
 /** One rental type's prices; nothing when no vehicle is priced for it. */
 const PriceTable = ({ title, vehicles, priceKey }) => {
-  const rows = vehicles.filter((v) => PACKAGES.some(({ hours }) => packageOf(v, hours, priceKey)));
+  const packages = PACKAGES[priceKey];
+  const rows = vehicles.filter((v) => packages.some(({ hours }) => packageOf(v, hours, priceKey)));
   if (rows.length === 0) return null;
   return (
     <div className="mb-12 last:mb-0">
@@ -33,7 +41,7 @@ const PriceTable = ({ title, vehicles, priceKey }) => {
           <thead className="bg-[#111111] text-[#F9C105] uppercase">
             <tr>
               <th className="px-3 sm:px-6 py-4 font-black text-xs sm:text-base">Vehicle</th>
-              {PACKAGES.map(({ hours, label }) => (
+              {packages.map(({ hours, label }) => (
                 <th key={hours} className="px-2 sm:px-6 py-4 font-black text-right text-xs sm:text-base">{label}</th>
               ))}
             </tr>
@@ -47,14 +55,14 @@ const PriceTable = ({ title, vehicles, priceKey }) => {
                     {v.name}
                   </div>
                 </td>
-                {PACKAGES.map(({ hours }) => {
+                {packages.map(({ hours }) => {
                   const p = packageOf(v, hours, priceKey);
                   return (
                     <td key={hours} className="px-2 sm:px-6 py-3 text-right">
                       {p ? (
                         <>
                           <div className="font-black text-base sm:text-xl">{rupees(p.price)}</div>
-                          <div className="text-[11px] sm:text-sm font-bold text-slate-600">up to {p.includedKm} km</div>
+                          {p.includedKm > 0 && <div className="text-[11px] sm:text-sm font-bold text-slate-600">up to {p.includedKm} km</div>}
                         </>
                       ) : (
                         '-'
