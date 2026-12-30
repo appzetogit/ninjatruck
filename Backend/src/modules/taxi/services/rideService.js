@@ -1,3 +1,4 @@
+import { normalizeMovers } from './moversPricing.js';
 import mongoose from 'mongoose';
 import { ApiError } from '../../../utils/ApiError.js';
 import { getOrLoadCachedValue } from '../../../utils/cache.js';
@@ -416,6 +417,7 @@ const normalizeParcelPayload = (parcel = {}) => ({
   receiverMobile: String(parcel.receiverMobile || '').trim(),
   photos: normalizeParcelPhotos(parcel.photos),
   instructions: String(parcel.instructions || parcel.specialInstructions || '').trim().slice(0, 500),
+  packersAndMovers: normalizeMovers(parcel.packersAndMovers),
 });
 
 const normalizeIntercityPayload = (intercity = {}) => ({

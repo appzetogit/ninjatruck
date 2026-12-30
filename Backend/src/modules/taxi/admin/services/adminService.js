@@ -1,3 +1,4 @@
+import { normalizeServiceSettings, readServiceSettings } from '../../services/serviceSettingsService.js';
 import mongoose from 'mongoose';
 import { randomBytes } from 'node:crypto';
 import { ApiError } from '../../../../utils/ApiError.js';
@@ -7671,7 +7672,7 @@ export const listPublicVehicleCatalog = async () => {
   // listing (listVehicleTypes) still returns them all, so one can be
   // switched back on.
   const items = await Vehicle.find({ active: { $ne: false }, status: { $nin: [0, '0'] } })
-    .select('sort_order name short_description description transport_type dispatch_type icon_types category delivery_category delivery_distance_pricing service_tax admin_commission_type_from_driver admin_commission_from_driver admin_commission_type_for_owner admin_commission_for_owner capacity image icon map_icon status active app_modules')
+    .select('sort_order name short_description description transport_type dispatch_type icon_types category delivery_category delivery_distance_pricing delivery_outstation_pricing service_tax admin_commission_type_from_driver admin_commission_from_driver admin_commission_type_for_owner admin_commission_for_owner capacity image icon map_icon status active app_modules')
     .sort({ createdAt: -1 })
     .lean();
 
@@ -7744,6 +7745,7 @@ export const listPublicVehicleCatalog = async () => {
     app_modules: Array.isArray(item.app_modules) ? item.app_modules.map(String) : [],
     service_categories: serviceCategoriesFor(item),
     delivery_distance_pricing: normalizeDeliveryDistancePricing(item.delivery_distance_pricing),
+    delivery_outstation_pricing: item.delivery_outstation_pricing || null,
     service_tax: normalizeDeliveryServiceTax(item.service_tax),
     ...normalizeVehicleCommissionConfig(item),
     capacity: Number(item.capacity || 0),
@@ -12461,6 +12463,7 @@ const appSettingsCategoryMap = {
   wallet: 'wallet_setting',
   tip: 'tip_setting',
   'ride-voice': 'ride_voice',
+  'service-settings': 'service_settings',
 };
 
 /// Voice config is read by the rider app on every trip, so it must answer with
@@ -12606,6 +12609,10 @@ const getProjectedSettingsSection = async (Model, defaultFactory, key) => {
 
 export const getGeneralSettings = async (category) => {
   const appKey = appSettingsCategoryMap[category];
+  if (appKey === 'service_settings') {
+    return { settings: await readServiceSettings() };
+  }
+
   if (appKey === 'ride_voice') {
     return {
       settings: mergeRideVoiceSettings(
@@ -12645,6 +12652,14 @@ export const updateGeneralSettings = async (category, payload) => {
   const appSettings = await ensureAppSettings();
 
   const newValues = payload.settings || payload;
+
+  if (appSettingsCategoryMap[category] === 'service_settings') {
+    // Replaced wholesale, so a removed tile or item stays removed.
+    appSettings.service_settings = normalizeServiceSettings(newValues);
+    appSettings.markModified('service_settings');
+    await appSettings.save();
+    return { settings: appSettings.service_settings };
+  }
 
   if (appSettingsCategoryMap[category] === 'ride_voice') {
     // Replaced wholesale rather than shallow-merged: the panel always posts the

@@ -6,8 +6,11 @@ import { emitToAdmins, startDispatchFlow } from '../../services/dispatchService.
 import { findZoneByPickup } from '../../services/matchingService.js';
 import { Delivery } from '../models/Delivery.js';
 import { Ride } from '../models/Ride.js';
-import { resolveDeliveryTariff } from '../../services/deliveryTariffService.js';
+import { outstationDeliveryTariff, resolveDeliveryTariff } from '../../services/deliveryTariffService.js';
+import { isHillTrip } from '../../services/hillAreaService.js';
 import { resolveRouteCached } from '../../services/routeService.js';
+import { moversCharge } from '../../services/moversPricing.js';
+import { getServiceSettings } from '../../services/serviceSettingsService.js';
 import {
   createRideRecord,
   ensureRideParticipantAccess,
@@ -111,8 +114,8 @@ const calculateDistanceKm = (fromCoords = [], toCoords = []) => {
   return earthRadiusKm * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
 };
 
-/// Parcels are an intracity service, so a booking that crosses between cities is
-/// refused.
+/// City parcels are an intracity service, so a booking that crosses between
+/// cities is refused unless it was booked as an outstation delivery.
 ///
 /// Only one thing is unambiguous: both ends resolving to *different* operating
 /// zones. Everything else is judged on distance, because a point having no zone
@@ -125,7 +128,13 @@ const calculateDistanceKm = (fromCoords = [], toCoords = []) => {
 /// own configured maximum where one is set.
 const DEFAULT_INTRACITY_MAX_KM = 60;
 
-const assertIntracityDelivery = async (pickupCoords, dropCoords) => {
+const isOutstationParcel = (parcel) =>
+  parcel?.isOutstation === true || String(parcel?.deliveryScope || '').trim().toLowerCase() === 'outstation';
+
+const resolveDeliveryZone = async (pickupCoords, dropCoords, parcel) => {
+  // A move is never refused for distance: withMoveScope decides how it is priced.
+  if (isOutstationParcel(parcel) || parcel?.packersAndMovers) return findZoneByPickup(pickupCoords);
+
   const [pickupZone, dropZone] = await Promise.all([
     findZoneByPickup(pickupCoords),
     findZoneByPickup(dropCoords),
@@ -162,6 +171,25 @@ const assertIntracityDelivery = async (pickupCoords, dropCoords) => {
   return knownZone || null;
 };
 
+/// Outstation trips use the vehicle's outstation rates, city trips the zone's.
+const resolveTripTariff = ({ vehicle, zone, outstation, pickupCoords, dropCoords }) => {
+  if (!outstation) return resolveDeliveryTariff({ vehicle, zone });
+
+  const tariff = outstationDeliveryTariff(vehicle, { hills: isHillTrip(pickupCoords, dropCoords) });
+  if (!tariff.enabled) {
+    throw new ApiError(400, 'This vehicle is not available for outstation delivery. Please choose another vehicle.');
+  }
+  return tariff;
+};
+
+/// Packers & Movers has one tile for both kinds of move, so the distance says
+/// which it is: past the admin's city limit it is between cities (outstation).
+const withMoveScope = async (parcel, distanceKm) => {
+  if (!parcel?.packersAndMovers) return parcel;
+  const isOutstation = distanceKm > (await getServiceSettings()).delivery.cityLimitKm;
+  return { ...parcel, isOutstation, deliveryScope: isOutstation ? 'outstation' : 'city' };
+};
+
 /// Road distance for a parcel fare, or straight-line when no route resolves.
 ///
 /// Parcels used to be priced on straight-line distance, which under-charged
@@ -193,7 +221,13 @@ const resolveDeliveryDistance = async (pickupCoords, dropCoords) => {
 
 /// The fare for one parcel: the tariff for the zone it is picked up in, over
 /// the distance resolveDeliveryDistance found.
-const computeDeliveryFareBreakdown = ({ tariff = {}, distanceKm: tripKm = 0 }) => {
+/// Packers & Movers extras at the admin's current rates.
+const resolveAddOnsAmount = async (parcel) =>
+  parcel?.packersAndMovers
+    ? moversCharge(parcel.packersAndMovers, (await getServiceSettings()).movers.rates)
+    : 0;
+
+const computeDeliveryFareBreakdown = ({ tariff = {}, distanceKm: tripKm = 0, addOnsAmount = 0 }) => {
   // Reported by both branches — priced and unpriced — since the quote screen
   // shows the distance even when the vehicle has no fare configured.
   const distanceKm = Math.max(0, Number(tripKm) || 0);
@@ -206,6 +240,7 @@ const computeDeliveryFareBreakdown = ({ tariff = {}, distanceKm: tripKm = 0 }) =
       subtotal: 0,
       serviceTaxPercentage: roundCurrency(serviceTaxPercentage),
       serviceTaxAmount: 0,
+      addOnsAmount: 0,
       distanceKm: roundCurrency(distanceKm),
       baseDistanceKm: roundCurrency(baseDistance),
     };
@@ -218,10 +253,11 @@ const computeDeliveryFareBreakdown = ({ tariff = {}, distanceKm: tripKm = 0 }) =
   const serviceTaxAmount = (subtotal * serviceTaxPercentage) / 100;
 
   return {
-    total: roundCurrency(subtotal + serviceTaxAmount),
+    total: roundCurrency(subtotal + serviceTaxAmount + addOnsAmount),
     subtotal: roundCurrency(subtotal),
     serviceTaxPercentage: roundCurrency(serviceTaxPercentage),
     serviceTaxAmount: roundCurrency(serviceTaxAmount),
+    addOnsAmount,
     distanceKm: roundCurrency(distanceKm),
     baseDistanceKm: roundCurrency(baseDistance),
   };
@@ -251,20 +287,30 @@ export const createDeliveryRecord = async ({
   vehicleIconType,
   vehicleIconUrl,
   paymentMethod,
-  parcel,
+  parcel: requestedParcel,
+  scheduledAt,
 }) => {
-  await ensureDeliveryVehicleAllowed({ vehicleTypeId, parcel });
+  await ensureDeliveryVehicleAllowed({ vehicleTypeId, parcel: requestedParcel });
   const pickupCoords = normalizePoint(pickup, 'pickup');
   const dropCoords = normalizePoint(drop, 'drop');
-  const pricingZone = await assertIntracityDelivery(pickupCoords, dropCoords);
+  const pricingZone = await resolveDeliveryZone(pickupCoords, dropCoords, requestedParcel);
+  const distance = await resolveDeliveryDistance(pickupCoords, dropCoords);
+  const parcel = await withMoveScope(requestedParcel, distance.distanceKm);
+  // A move between cities is booked for a time, never searched for live.
+  if (parcel?.packersAndMovers && parcel.isOutstation && !scheduledAt) {
+    throw new ApiError(400, 'Choose a pickup date and time for a move between cities.');
+  }
   const vehicle = vehicleTypeId
-    ? await Vehicle.findById(vehicleTypeId).select('delivery_distance_pricing service_tax').lean()
+    ? await Vehicle.findById(vehicleTypeId).select('delivery_distance_pricing delivery_outstation_pricing service_tax').lean()
     : null;
-  const [tariff, distance] = await Promise.all([
-    resolveDeliveryTariff({ vehicle, zone: pricingZone }),
-    resolveDeliveryDistance(pickupCoords, dropCoords),
-  ]);
-  const fareBreakdown = computeDeliveryFareBreakdown({ tariff, distanceKm: distance.distanceKm });
+  const tariff = await resolveTripTariff({
+    vehicle, zone: pricingZone, outstation: isOutstationParcel(parcel), pickupCoords, dropCoords,
+  });
+  const fareBreakdown = computeDeliveryFareBreakdown({
+    tariff,
+    distanceKm: distance.distanceKm,
+    addOnsAmount: await resolveAddOnsAmount(parcel),
+  });
 
   // The server's price is the only one a parcel books at. This used to fall
   // back to whatever `fare` the app sent whenever the server could not price
@@ -297,6 +343,7 @@ export const createDeliveryRecord = async ({
     transport_type: 'delivery',
     serviceType: 'parcel',
     parcel,
+    scheduledAt,
   });
 
   // Waiting at the pickup is charged on the same tariff as the fare, and locked
@@ -351,28 +398,46 @@ export const getDeliveryQuote = async ({ vehicleTypeId, pickup, drop, parcel }) 
   const dropCoords = normalizePoint(drop, 'drop');
   // Checked here as well as at booking: a quote that a booking then refuses is
   // worse than refusing up front. It also names the zone the tariff comes from.
-  const pricingZone = await assertIntracityDelivery(pickupCoords, dropCoords);
+  let outstation = isOutstationParcel(parcel);
+  let pricingZone;
+  try {
+    pricingZone = await resolveDeliveryZone(pickupCoords, dropCoords, parcel);
+  } catch (error) {
+    // The app asks for a price without saying whether the trip is outstation.
+    // One too far for a city delivery can only be outstation, so price it so.
+    const scopeGiven = parcel?.deliveryScope || parcel?.isOutstation !== undefined || parcel?.packersAndMovers;
+    if (scopeGiven || !(error instanceof ApiError)) throw error;
+    outstation = true;
+    pricingZone = await findZoneByPickup(pickupCoords);
+  }
   const vehicle = await Vehicle.findById(vehicleTypeId)
-    .select('name delivery_distance_pricing service_tax')
+    .select('name delivery_distance_pricing delivery_outstation_pricing service_tax')
     .lean();
 
   if (!vehicle) {
     throw new ApiError(404, 'Vehicle type not found');
   }
 
-  const [tariff, distance] = await Promise.all([
-    resolveDeliveryTariff({ vehicle, zone: pricingZone }),
-    resolveDeliveryDistance(pickupCoords, dropCoords),
-  ]);
-  const fareBreakdown = computeDeliveryFareBreakdown({ tariff, distanceKm: distance.distanceKm });
+  const distance = await resolveDeliveryDistance(pickupCoords, dropCoords);
+  if (parcel?.packersAndMovers) outstation = isOutstationParcel(await withMoveScope(parcel, distance.distanceKm));
+  const tariff = await resolveTripTariff({ vehicle, zone: pricingZone, outstation, pickupCoords, dropCoords });
+  const fareBreakdown = computeDeliveryFareBreakdown({
+    tariff,
+    distanceKm: distance.distanceKm,
+    addOnsAmount: await resolveAddOnsAmount(parcel),
+  });
 
   return {
     vehicleTypeId: String(vehicleTypeId),
     vehicleName: vehicle.name || '',
     ...fareBreakdown,
+    // Tells the app this server honours scheduledAt on a delivery.
+    canSchedule: true,
     // Which tariff and which distance priced this, and where. The app ignores
     // them; they are what make a wrong price diagnosable.
     tariffSource: tariff.source,
+    // Tolls and parking on an outstation trip are paid on top of the fare.
+    tollParkingExtra: tariff.source.startsWith('outstation'),
     distanceSource: distance.source,
     zoneName: pricingZone?.name || null,
   };

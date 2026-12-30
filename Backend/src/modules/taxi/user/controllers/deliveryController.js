@@ -1,3 +1,5 @@
+import { ApiError } from '../../../../utils/ApiError.js';
+import { getServiceSettings } from '../../services/serviceSettingsService.js';
 import {
   createDeliveryRecord,
   getActiveDeliveryForIdentity,
@@ -7,7 +9,16 @@ import {
 } from '../services/deliveryService.js';
 
 export const createDelivery = async (req, res) => {
-  const { pickup, drop, pickupAddress, dropAddress, fare, vehicleTypeId, vehicleTypeIds, vehicleIconType, vehicleIconUrl, paymentMethod, parcel } = req.body;
+  const { pickup, drop, pickupAddress, dropAddress, fare, vehicleTypeId, vehicleTypeIds, vehicleIconType, vehicleIconUrl, paymentMethod, parcel, scheduledAt } = req.body;
+
+  if (scheduledAt) {
+    const { minNoticeMinutes, maxAdvanceDays } = (await getServiceSettings()).delivery;
+    const waitMinutes = (new Date(scheduledAt).getTime() - Date.now()) / 60_000;
+    // A minute's grace for the time the booking takes to arrive.
+    if (!(waitMinutes > 0 && waitMinutes >= minNoticeMinutes - 1 && waitMinutes <= (maxAdvanceDays + 1) * 1440)) {
+      throw new ApiError(400, `Choose a pickup time from ${minNoticeMinutes} minutes to ${maxAdvanceDays} days ahead`);
+    }
+  }
 
   const delivery = await createDeliveryRecord({
     userId: req.auth.sub,
@@ -22,6 +33,7 @@ export const createDelivery = async (req, res) => {
     vehicleIconUrl,
     paymentMethod,
     parcel,
+    scheduledAt,
   });
 
   res.status(201).json({

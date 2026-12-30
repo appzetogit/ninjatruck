@@ -110,6 +110,11 @@ const deliverySchema = new mongoose.Schema(
         default: '',
         trim: true,
       },
+      /// Packers & Movers choices; null for every other delivery.
+      packersAndMovers: {
+        type: mongoose.Schema.Types.Mixed,
+        default: null,
+      },
       goodsTypeFor: {
         type: String,
         default: '',

@@ -216,6 +216,8 @@ const rideSchema = new mongoose.Schema(
         type: [String],
         default: [],
       },
+      /// Packers & Movers choices; null for every other delivery.
+      packersAndMovers: { type: mongoose.Schema.Types.Mixed, default: null },
       /// Handling notes from the sender ('fragile', 'call before arriving').
       /// Separate from `description`, which names what is inside.
       instructions: {
