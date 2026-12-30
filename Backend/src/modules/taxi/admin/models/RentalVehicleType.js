@@ -203,6 +203,12 @@ const rentalVehicleTypeSchema = new mongoose.Schema(
       type: [rentalVehiclePricingSchema],
       default: [],
     },
+    // Security deposit for renting without driver, on top of the price.
+    selfDriveDeposit: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     // Position in vehicle lists, lowest first. Without one, listed last.
     sort_order: {
       type: Number,

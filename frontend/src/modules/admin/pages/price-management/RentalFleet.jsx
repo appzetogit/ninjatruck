@@ -75,6 +75,7 @@ const VehicleForm = ({ vehicle, onClose, onSaved }) => {
     pricing: rowsFrom(vehicle?.pricing, DRIVER_HOURS),
     selfDriveEnabled: Boolean(vehicle?.selfDriveEnabled),
     selfDrivePricing: rowsFrom(vehicle?.selfDrivePricing, SELF_HOURS),
+    selfDriveDeposit: vehicle?.selfDriveDeposit || '',
     photo: '',
   });
   const [saving, setSaving] = useState(false);
@@ -135,6 +136,10 @@ const VehicleForm = ({ vehicle, onClose, onSaved }) => {
             <input type="checkbox" checked={form.selfDriveEnabled} onChange={(e) => set('selfDriveEnabled', e.target.checked)} /> Without driver
           </label>
           <PriceTable rows={form.selfDrivePricing} onChange={(rows) => set('selfDrivePricing', rows)} />
+          <label className="mt-2 flex items-center gap-3 text-sm font-bold text-gray-800">
+            Security deposit ₹
+            <input type="number" min="0" className={`${input} max-w-[150px]`} value={form.selfDriveDeposit} onChange={(e) => set('selfDriveDeposit', e.target.value)} />
+          </label>
         </div>
         <p className="text-xs text-gray-500">Leave a price empty to not offer that duration. Extra charges are for your reference; the app does not collect them.</p>
         <div className="flex justify-end gap-2">
@@ -179,7 +184,7 @@ const RentalFleet = () => {
             <div className="min-w-[220px] flex-1 text-sm text-gray-600">
               <p className="text-base font-bold text-gray-900">{v.name} {!v.active && <span className="text-xs font-bold text-rose-600">Off</span>}</p>
               <p>With driver: {summary(v.pricing)}</p>
-              <p>Without driver: {v.selfDriveEnabled ? summary(v.selfDrivePricing) : 'Off'}</p>
+              <p>Without driver: {v.selfDriveEnabled ? summary(v.selfDrivePricing) : 'Off'}{v.selfDriveEnabled && v.selfDriveDeposit > 0 && ` · Deposit ₹${v.selfDriveDeposit}`}</p>
             </div>
             <button type="button" className={ghost} onClick={() => setEditing(v)}>Edit</button>
           </div>

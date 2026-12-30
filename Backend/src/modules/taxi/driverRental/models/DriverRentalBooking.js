@@ -27,6 +27,8 @@ const driverRentalBookingSchema = new mongoose.Schema(
       includedKm: { type: Number, default: 0 },
       price: { type: Number, required: true, min: 1 },
     },
+    // Without driver only; on top of the package price.
+    securityDeposit: { type: Number, default: 0, min: 0 },
     pickupAddress: { type: String, required: true, trim: true, maxlength: 300 },
     pickupAt: { type: Date, required: true },
     notes: { type: String, default: '', trim: true, maxlength: 500 },

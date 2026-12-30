@@ -249,7 +249,8 @@ const DriverRental = () => {
                     </span>
                     <span className="shrink-0 text-right">
                       <span className={`block text-[17px] font-black ${strong}`}>{rupees(p.price)}</span>
-                      {p.includedKm > 0 && <span className={`block text-[11px] font-bold ${muted}`}>up to {p.includedKm} km</span>}
+                      {(p.includedKm > 0 || selfDrive) && <span className={`block text-[11px] font-bold ${muted}`}>{p.includedKm > 0 ? `up to ${p.includedKm} km` : 'No km limit'}</span>}
+                      {selfDrive && v.selfDriveDeposit > 0 && <span className={`block text-[11px] font-bold ${muted}`}>+ {rupees(v.selfDriveDeposit)} deposit</span>}
                     </span>
                   </button>
                 );
@@ -288,6 +289,13 @@ const DriverRental = () => {
         {error && <p role="alert" className="rounded-[14px] border border-rose-200 bg-rose-50 px-4 py-3 text-[13px] font-bold text-rose-700">{error}</p>}
         {success && <p role="status" className="rounded-[14px] border border-emerald-200 bg-emerald-50 px-4 py-3 text-[13px] font-bold text-emerald-700">{success}</p>}
 
+        {pkg && selfDrive && vehicle.selfDriveDeposit > 0 && (
+          <div className={`flex items-center justify-between gap-3 rounded-[14px] border px-4 py-3 text-[13px] font-bold ${tile} ${strong}`}>
+            <span>Security deposit <span className={`block text-[11px] font-semibold ${muted}`}>Not included in the rent. Pay in cash when you take the vehicle. You get it back when you return it.</span></span>
+            <span className="text-[15px] font-black">{rupees(vehicle.selfDriveDeposit)}</span>
+          </div>
+        )}
+
         <button
           type="button"
           disabled={!canBook}
@@ -311,7 +319,7 @@ const DriverRental = () => {
                       <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-black ${cls}`}>{label}</span>
                     </div>
                     <p className={`text-[12px] font-semibold ${muted}`}>
-                      {b.reference} · {b.rentalType === 'self_drive' ? 'Without driver' : 'With driver'} · {b.package.durationHours >= 24 ? b.package.label : `${b.package.durationHours} hr`}{b.package.includedKm > 0 && `, ${b.package.includedKm} km`} · {rupees(b.package.price)}
+                      {b.reference} · {b.rentalType === 'self_drive' ? 'Without driver' : 'With driver'} · {b.package.durationHours >= 24 ? b.package.label : `${b.package.durationHours} hr`}{b.package.includedKm > 0 && `, ${b.package.includedKm} km`} · {rupees(b.package.price)}{b.securityDeposit > 0 && ` · Deposit ${rupees(b.securityDeposit)}`}
                     </p>
                     <p className={`text-[12px] font-semibold ${muted}`}>{when(b.pickupAt)} · {b.pickupAddress}</p>
                     {['confirmed', 'active'].includes(b.status) && b.driver?.phone && (

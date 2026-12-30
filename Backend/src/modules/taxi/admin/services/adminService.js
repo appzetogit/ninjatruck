@@ -1381,6 +1381,7 @@ const serializeRentalVehicleType = (item = {}) => ({
   selfDrivePricing: item.selfDriveEnabled && Array.isArray(item.selfDrivePricing)
     ? item.selfDrivePricing.map((price, index) => normalizeRentalPricingItem(price, index))
     : [],
+  selfDriveDeposit: item.selfDriveEnabled ? Number(item.selfDriveDeposit) || 0 : 0,
   status: item.status || 'active',
   active: item.active !== false && item.status !== 'inactive',
   createdAt: item.createdAt,

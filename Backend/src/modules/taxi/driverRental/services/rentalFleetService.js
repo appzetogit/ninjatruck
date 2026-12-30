@@ -18,6 +18,7 @@ const serialize = (v) => ({
   pricing: v.pricing || [],
   selfDriveEnabled: Boolean(v.selfDriveEnabled),
   selfDrivePricing: v.selfDrivePricing || [],
+  selfDriveDeposit: v.selfDriveDeposit || 0,
 });
 
 export const listFleet = async () =>
@@ -65,6 +66,13 @@ export const saveFleetVehicle = async (id, payload = {}) => {
     active,
     status: active ? 'active' : 'inactive',
   };
+  // Left alone when not sent, so an admin page opened before this field existed
+  // cannot clear it.
+  if (payload.selfDriveDeposit !== undefined) {
+    const deposit = Number(payload.selfDriveDeposit || 0);
+    if (!Number.isFinite(deposit) || deposit < 0 || deposit > 1_000_000) throw new ApiError(400, 'Invalid security deposit');
+    set.selfDriveDeposit = deposit;
+  }
   if (payload.photo) {
     const upload = await uploadDataUrl({ dataUrl: payload.photo, folder: 'rental-fleet', publicIdPrefix: 'vehicle' });
     set.image = upload.secureUrl;

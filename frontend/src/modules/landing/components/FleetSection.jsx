@@ -33,9 +33,14 @@ const PriceTable = ({ title, vehicles, priceKey }) => {
   const packages = PACKAGES[priceKey];
   const rows = vehicles.filter((v) => packages.some(({ hours }) => packageOf(v, hours, priceKey)));
   if (rows.length === 0) return null;
+  const noKmLimit = priceKey === 'selfDrivePricing'
+    && rows.every((v) => packages.every(({ hours }) => !(packageOf(v, hours, priceKey)?.includedKm > 0)));
   return (
     <div className="mb-12 last:mb-0">
-      <h3 className="text-center text-3xl lg:text-5xl font-black text-[#111111] tracking-tighter uppercase mb-8">{title}</h3>
+      <h3 className="text-center text-3xl lg:text-5xl font-black text-[#111111] tracking-tighter uppercase mb-8">
+        {title}
+        {noKmLimit && <span className="block mt-2 text-base sm:text-lg font-bold tracking-normal normal-case">No km limit</span>}
+      </h3>
       <div className="bg-white border-2 border-[#111111] rounded-2xl overflow-hidden shadow-[6px_6px_0_0_#111111]">
         <table className="w-full text-left text-[#111111]">
           <thead className="bg-[#111111] text-[#F9C105] uppercase">
@@ -52,7 +57,12 @@ const PriceTable = ({ title, vehicles, priceKey }) => {
                 <td className="px-3 sm:px-6 py-3">
                   <div className="flex items-center gap-4 font-black text-sm sm:text-lg leading-tight">
                     <img src={v.image} alt="" loading="lazy" className="hidden sm:block w-20 h-14 object-contain" />
-                    {v.name}
+                    <div>
+                      {v.name}
+                      {priceKey === 'selfDrivePricing' && v.selfDriveDeposit > 0 && (
+                        <div className="text-[11px] sm:text-sm font-bold text-slate-600">Deposit {rupees(v.selfDriveDeposit)}</div>
+                      )}
+                    </div>
                   </div>
                 </td>
                 {packages.map(({ hours }) => {

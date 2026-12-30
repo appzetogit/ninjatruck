@@ -89,7 +89,7 @@ const ActionModal = ({ booking, action, label, onClose, onDone }) => {
     <Modal onClose={onClose}>
       <form onSubmit={submit} className="space-y-4">
         <h3 className="text-lg font-bold text-gray-900">{label}</h3>
-        <p className="text-sm text-gray-500">{booking.reference} · {booking.vehicleName} · ₹{booking.package.price}</p>
+        <p className="text-sm text-gray-500">{booking.reference} · {booking.vehicleName} · ₹{booking.package.price}{booking.securityDeposit > 0 && ` · Deposit ₹${booking.securityDeposit}`}</p>
         {action === 'confirm' && !self && (
           <>
             <input className={input} placeholder="Driver name" required {...bind('driverName')} />
@@ -189,7 +189,7 @@ const DriverRentals = () => {
                   <tr key={b._id} className="align-top">
                     <td className="px-4 py-3 text-xs font-bold"><span className="font-mono">{b.reference}</span><br />{TYPE_LABEL[b.rentalType]}<br />{when(b.createdAt)}</td>
                     <td className="px-4 py-3 font-semibold">{b.userId?.name || 'Customer'}<br />{b.userId?.phone || '-'}</td>
-                    <td className="px-4 py-3"><b>{b.vehicleName}</b><br />{b.package.durationHours >= 24 ? b.package.label : `${b.package.durationHours} hr`}{b.package.includedKm > 0 && `, ${b.package.includedKm} km`}<br /><b>₹{b.package.price}</b></td>
+                    <td className="px-4 py-3"><b>{b.vehicleName}</b><br />{b.package.durationHours >= 24 ? b.package.label : `${b.package.durationHours} hr`}{b.package.includedKm > 0 && `, ${b.package.includedKm} km`}<br /><b>₹{b.package.price}</b>{b.securityDeposit > 0 && <><br />Deposit ₹{b.securityDeposit}</>}</td>
                     <td className="max-w-[240px] px-4 py-3"><b>{when(b.pickupAt)}</b><br />{b.pickupAddress}{b.notes && <><br /><i>{b.notes}</i></>}</td>
                     <td className="px-4 py-3">
                       {b.driver?.name && <>{b.driver.name}<br />{b.driver.phone}<br /></>}

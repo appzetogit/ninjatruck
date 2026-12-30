@@ -71,6 +71,7 @@ export const createBooking = async (userId, payload = {}) => {
         includedKm: pkg.includedKm,
         price: pkg.price,
       },
+      securityDeposit: selfDrive ? vehicle.selfDriveDeposit || 0 : 0,
       pickupAddress,
       pickupAt,
       notes,
