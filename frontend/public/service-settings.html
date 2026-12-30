@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Service settings - Ninja Truck admin</title>
+<link rel="icon" type="image/svg+xml" href="/ninjatruck-favicon.svg">
+<style>
+  :root { --ink:#0b1220; --muted:#64748b; --line:#e2e8f0; --page:#f8fafc; --accent:#ffc400; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--page); color:var(--ink); font:15px/1.5 Outfit,system-ui,sans-serif; }
+  main { max-width:980px; margin:auto; padding:24px 16px 120px; }
+  h1 { font-size:26px; margin:4px 0; } h2 { font-size:18px; margin:0 0 4px; }
+  p { margin:0 0 16px; color:var(--muted); } a { color:#1d4ed8; }
+  section { background:#fff; border:1px solid var(--line); border-radius:16px; padding:20px; margin-top:20px; }
+  label { display:block; font-weight:600; font-size:13px; }
+  input[type=text], input[type=number], select, textarea { width:100%; margin-top:4px; padding:9px 11px; border:1px solid #cbd5e1; border-radius:10px; font:inherit; background:#fff; color:inherit; }
+  textarea { min-height:150px; resize:vertical; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:16px; }
+  .tile { border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:14px; }
+  .tile.off { opacity:.6; }
+  .row { display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+  .preview { width:72px; height:72px; border-radius:16px; padding:6px; flex:none; }
+  .preview img { width:100%; height:100%; object-fit:contain; }
+  .check { display:flex; gap:8px; align-items:center; font-weight:500; }
+  .vehicles { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:6px 14px; margin:8px 0 14px; }
+  details { margin-top:14px; } summary { cursor:pointer; font-weight:600; font-size:13px; }
+  button { font:inherit; font-weight:600; padding:8px 14px; border-radius:10px; border:1px solid #cbd5e1; background:#fff; color:inherit; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  .main { background:var(--accent); border-color:var(--accent); }
+  .grow { flex:1; min-width:180px; }
+  footer { position:fixed; inset:auto 0 0; background:#fff; border-top:1px solid var(--line); padding:12px 16px; }
+  footer div { max-width:948px; margin:auto; display:flex; gap:16px; align-items:center; }
+  #status { flex:1; } .bad { color:#b91c1c; } .good { color:#047857; }
+</style>
+</head>
+<body>
+<main>
+  <a href="/admin">Back to admin</a>
+  <h1>Service settings</h1>
+  <p>What customers see in the app's service screens. Changes reach the app within about a minute.</p>
+  <div id="form" hidden>
+    <section>
+      <h2>Home services</h2>
+      <p>The tiles on the app's home screen, in this order.</p>
+      <div id="tiles"></div>
+      <button type="button" id="add">Add a service</button>
+    </section>
+    <section>
+      <h2>Vehicles and prices</h2>
+      <p>These have their own pages. A vehicle's short description is the load and size shown in the app, such as "750 kg • 7ft × 5ft × 3ft".</p>
+      <div class="row">
+        <a href="/admin/pricing/vehicle-type">Delivery vehicles</a>
+        <a href="/admin/pricing/rental-vehicles">Rental vehicles</a>
+      </div>
+    </section>
+    <section>
+      <h2>Delivery limits</h2>
+      <p>Trips longer than the city limit go through Delivery Outstation.</p>
+      <div class="grid" id="delivery"></div>
+    </section>
+    <section>
+      <h2>Packers &amp; Movers charges</h2>
+      <p>Added on top of the vehicle fare, in rupees. New prices apply to the next quote.</p>
+      <div class="grid" id="rates"></div>
+    </section>
+    <section>
+      <h2>Packers &amp; Movers choices</h2>
+      <p>One per line. The first size is chosen when the form opens.</p>
+      <div class="grid" id="movers"></div>
+    </section>
+    <section>
+      <h2>Rental Without Driver</h2>
+      <p>Packages customers can ask for when a vehicle has no price without a driver. One per line.</p>
+      <div class="grid" id="rental"></div>
+    </section>
+  </div>
+</main>
+<footer><div><span id="status" role="status">Loading…</span><button type="button" class="main" id="save" disabled>Save changes</button></div></footer>
+<script>
+const API = '/api/v1';
+const FLOWS = {
+  delivery: 'City delivery', outstation: 'Outstation delivery', movers: 'Packers & Movers',
+  courier: 'Courier enquiry', rental_self_drive: 'Rental without driver', rental_with_driver: 'Rental with driver',
+};
+const USES_VEHICLES = ['delivery', 'outstation', 'movers'];
+const NUMBERS = {
+  delivery: [['cityLimitKm', 'City limit (km)', 1, 500], ['minNoticeMinutes', 'Earliest scheduled pickup (minutes ahead)', 0, 1440], ['maxAdvanceDays', 'Latest scheduled pickup (days ahead, up to 20)', 1, 20]],
+  rates: [['officeSurcharge', 'Office shifting', 0, 100000], ['perHelper', 'Each helper', 0, 100000], ['perFloorWithoutLift', 'Each floor without a lift', 0, 100000], ['packingMaterial', 'Packing materials', 0, 100000]],
+};
+const LISTS = {
+  movers: [['homeSizes', 'Home sizes'], ['officeSizes', 'Office sizes'], ['homeItems', 'Home items'], ['officeItems', 'Office items']],
+  rental: [['requestPackages', 'Packages']],
+};
+const $ = (id) => document.getElementById(id);
+let settings, vehicles = [], dirty = false;
+
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+};
+const say = (text, kind = '') => { $('status').textContent = text; $('status').className = kind; };
+const changed = () => { dirty = true; $('save').disabled = false; say('Unsaved changes'); };
+
+const call = async (path, options = {}) => {
+  const response = await fetch(API + path, {
+    ...options,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('adminToken') || ''}` },
+  });
+  const body = await response.json().catch(() => ({}));
+  if (response.status === 401) throw new Error('Your admin sign-in has ended. Sign in again, then reload this page.');
+  if (!response.ok || body.success === false) throw new Error(body.message || `The server answered ${response.status}`);
+  return body.data;
+};
+
+const field = (label, input) => el('label', {}, label, input);
+
+const drawTiles = () => $('tiles').replaceChildren(...settings.services.map((tile, i) => {
+  const set = (key, value, redraw) => { tile[key] = value; changed(); if (redraw) drawTiles(); };
+  const move = (by) => { settings.services.splice(i + by, 0, settings.services.splice(i, 1)[0]); changed(); drawTiles(); };
+
+  const preview = el('div', { className: 'preview' });
+  const paint = () => { preview.style.background = `linear-gradient(135deg, ${tile.colorFrom}, ${tile.colorTo})`; };
+  paint();
+  if (tile.image) preview.append(el('img', { src: tile.image, alt: '' }));
+
+  const file = el('input', { type: 'file', accept: 'image/*', onchange: async () => {
+    const picked = file.files[0];
+    if (!picked) return;
+    say('Uploading the picture…');
+    try {
+      const image = await new Promise((done, fail) => {
+        const reader = new FileReader();
+        reader.onload = () => done(reader.result);
+        reader.onerror = () => fail(new Error('Could not read that picture'));
+        reader.readAsDataURL(picked);
+      });
+      set('image', (await call('/common/upload/image', { method: 'POST', body: JSON.stringify({ image, folder: 'home-services' }) })).url, true);
+    } catch (error) { say(error.message, 'bad'); }
+  } });
+
+  const flow = el('select', { onchange: () => set('flow', flow.value, true) },
+    ...Object.entries(FLOWS).map(([value, label]) => el('option', { value, textContent: label, selected: value === tile.flow })));
+  const colour = (key) => {
+    const input = el('input', { type: 'color', value: tile[key], oninput: () => { set(key, input.value); paint(); } });
+    return input;
+  };
+
+  const box = el('div', { className: `tile${tile.active ? '' : ' off'}` },
+    el('div', { className: 'row' },
+      preview,
+      el('div', { className: 'grow' }, field('Name', el('input', { type: 'text', maxLength: 40, value: tile.label, oninput: (e) => set('label', e.target.value) }))),
+      el('div', { className: 'grow' }, field('Opens', flow)),
+      el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: tile.active, onchange: (e) => set('active', e.target.checked, true) }), 'Shown'),
+    ),
+    el('div', { className: 'row', style: 'margin-top:12px' },
+      field('Picture ', file), field('Colour from ', colour('colorFrom')), field('Colour to ', colour('colorTo')),
+      el('button', { type: 'button', textContent: 'Move up', disabled: i === 0, onclick: () => move(-1) }),
+      el('button', { type: 'button', textContent: 'Move down', disabled: i === settings.services.length - 1, onclick: () => move(1) }),
+      el('button', { type: 'button', textContent: 'Remove', onclick: () => {
+        if (!confirm(`Remove "${tile.label}" from the app's home screen?`)) return;
+        settings.services.splice(i, 1); changed(); drawTiles();
+      } }),
+    ));
+
+  if (USES_VEHICLES.includes(tile.flow)) {
+    const known = tile.vehicleIds.filter((id) => vehicles.some((v) => v.id === id));
+    const summary = el('summary');
+    const count = () => { summary.textContent = `Vehicles: ${tile.vehicleIds.length ? `${tile.vehicleIds.length} chosen` : 'all priced vehicles of this kind'}`; };
+    tile.vehicleIds = known;
+    count();
+    const pick = el('select', { onchange: () => set('defaultVehicleId', pick.value) },
+      el('option', { value: '', textContent: 'First in the list' }),
+      ...vehicles.map((v) => el('option', { value: v.id, textContent: v.name, selected: v.id === tile.defaultVehicleId })));
+    box.append(el('details', {}, summary,
+      el('div', { className: 'vehicles' }, ...vehicles.map((v) => el('label', { className: 'check' },
+        el('input', { type: 'checkbox', checked: known.includes(v.id), onchange: (e) => {
+          const ids = new Set(tile.vehicleIds);
+          e.target.checked ? ids.add(v.id) : ids.delete(v.id);
+          set('vehicleIds', vehicles.map((x) => x.id).filter((id) => ids.has(id)));
+          count();
+        } }), v.priced ? v.name : `${v.name} (no price set)`))),
+      field('Chosen when the page opens', pick)));
+  }
+  return box;
+}));
+
+const draw = () => {
+  drawTiles();
+  for (const [group, fields] of Object.entries(NUMBERS)) {
+    const target = group === 'rates' ? settings.movers.rates : settings[group];
+    $(group).replaceChildren(...fields.map(([key, label, min, max]) => field(label,
+      el('input', { type: 'number', min, max, required: true, value: target[key], oninput: (e) => { target[key] = e.target.value; changed(); } }))));
+  }
+  for (const [group, fields] of Object.entries(LISTS)) {
+    $(group).replaceChildren(...fields.map(([key, label]) => field(label,
+      el('textarea', { value: settings[group][key].join('\n'), oninput: (e) => { settings[group][key] = e.target.value.split('\n'); changed(); } }))));
+  }
+};
+
+$('add').onclick = () => {
+  if (settings.services.length >= 12) return say('The home screen can hold 12 services.', 'bad');
+  settings.services.push({ label: 'New service', flow: 'delivery', image: '', colorFrom: '#FFF7ED', colorTo: '#FED7AA', active: false, vehicleIds: [], defaultVehicleId: '' });
+  changed(); drawTiles();
+};
+
+$('save').onclick = async () => {
+  const wrong = document.querySelector('#form input:invalid');
+  if (wrong) { wrong.reportValidity(); return; }
+  if (settings.services.some((tile) => !tile.label.trim())) return say('Give every service a name.', 'bad');
+  $('save').disabled = true;
+  say('Saving…');
+  try {
+    settings = (await call('/admin/general-settings/service-settings', { method: 'PATCH', body: JSON.stringify({ settings }) })).settings;
+    dirty = false;
+    draw();
+    say('Saved', 'good');
+  } catch (error) {
+    $('save').disabled = false;
+    say(error.message, 'bad');
+  }
+};
+window.onbeforeunload = (e) => { if (dirty) e.preventDefault(); };
+
+(async () => {
+  if (!localStorage.getItem('adminToken')) {
+    $('status').replaceChildren(el('a', { href: '/admin/login', textContent: 'Sign in to the admin panel' }), ', then reload this page.');
+    return;
+  }
+  try {
+    const [saved, list] = await Promise.all([call('/admin/general-settings/service-settings'), call('/admin/types/vehicle-types')]);
+    settings = saved.settings;
+    if (!settings?.movers) throw new Error('The server does not have this feature yet.');
+    vehicles = (Array.isArray(list) ? list : list.results || [])
+      .filter((v) => v.transport_type === 'delivery')
+      .map((v) => {
+        const price = v.delivery_distance_pricing || {};
+        return { id: String(v._id || v.id), name: v.name, priced: Number(price.base_price) > 0 || Number(price.distance_price) > 0 };
+      });
+    draw();
+    $('form').hidden = false;
+    say('All changes saved');
+  } catch (error) { say(error.message, 'bad'); }
+})();
+</script>
+</body>
+</html>
